@@ -130,7 +130,13 @@ class SyncAgent(threading.Thread):
                     self.db.outbox_done(ev_uuid, "failed", f"HTTP {r.status_code}: {r.text[:150]}")
                 self.db.commit()
                 return
+            ids = {ev_uuid: rid for rid, ev_uuid, *_ in rows}
             for res in r.json()["results"]:
+                if res["status"] == "rejected" and "nhân viên" in (res.get("reason") or ""):
+                    # Nhân viên chưa có trên server (chưa migrate / mới đăng ký bằng CLI): giữ lại, thử lại sau
+                    # thay vì bỏ hẳn -> không mất bản ghi chấm công.
+                    self.db.outbox_retry([ids[res["event_uuid"]]], 120, res.get("reason"))
+                    continue
                 st = "sent" if res["status"] in ("created", "duplicate") else "failed"
                 self.db.outbox_done(res["event_uuid"], st, res.get("reason"))
                 self.status["sent"] += st == "sent"
