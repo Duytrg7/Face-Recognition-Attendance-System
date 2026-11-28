@@ -1,0 +1,9 @@
+fastapi==0.115.6
+uvicorn[standard]==0.32.1
+sqlalchemy==2.0.36
+python-multipart==0.0.19
+bcrypt==4.2.1
+PyJWT==2.10.1
+openpyxl==3.1.5
+numpy==1.26.4
+opencv-python-headless==4.10.0.84   # YuNet + SFace để tạo embedding khi đăng ký (phương án B)

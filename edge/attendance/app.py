@@ -25,6 +25,7 @@ class EdgeApp:
         cam = cfg["camera"]
         self.fb = FrameBuffer.create((cam["height"], cam["width"], 3), self.ctx)
         self.q = self.ctx.Queue(maxsize=8)
+        self.cmd_q = self.ctx.Queue(maxsize=8)     # lệnh A -> B (đăng ký khuôn mặt)
         self.hb = self.ctx.Value("d", 0.0)
         self.stop_b = self.ctx.Event()
         self.stop = threading.Event()
@@ -34,16 +35,44 @@ class EdgeApp:
         self.cam_fps = 0.0
         self.last_msg = {"state": "loading", "hint": "Đang nạp mô hình…"}
         self.restarts = 0
+        self.sync = None
+        srv = cfg.get("server") or {}
+        if srv.get("enabled") and srv.get("url"):
+            from .sync import SyncAgent
+            self.sync = SyncAgent(cfg, self)
 
     # ---------------------------------------------------------------- Process B
     def start_b(self):
         self.stop_b.clear()
         self.hb.value = 0.0
         self.proc = self.ctx.Process(target=inference.run, name="inference",
-                                     args=(self.cfg["_path"], self.fb.handle(), self.q, self.hb, self.stop_b, self.session),
+                                     args=(self.cfg["_path"], self.fb.handle(), self.q, self.hb, self.stop_b, self.session,
+                                           None, self.cmd_q),
                                      daemon=True)
         self.proc.start()
         self.t_proc_start = time.time()
+
+    def b_alive(self):
+        return self.proc is not None and self.proc.is_alive() and bool(self.hb.value)
+
+    def send_cmd(self, cmd):
+        try:
+            self.cmd_q.put_nowait(cmd)
+        except queue.Full:
+            pass
+
+    def server_status(self):
+        """Chuỗi ngắn cho thanh trạng thái kiosk / log headless."""
+        if self.sync is None:
+            return "Server: tắt"
+        st = self.sync.status
+        if st["state"] == "online":
+            return "Server: ● đã kết nối"
+        if st["state"] == "auth_error":
+            return "Server: ⚠ token sai"
+        if st["state"] == "connecting":
+            return "Server: đang kết nối…"
+        return "Server: ○ mất kết nối"
 
     def watchdog(self):
         w = self.cfg["watchdog"]
@@ -96,6 +125,8 @@ class EdgeApp:
         self.start_b()
         threading.Thread(target=self.grabber, daemon=True, name="grabber").start()
         threading.Thread(target=self.watchdog, daemon=True, name="watchdog").start()
+        if self.sync is not None:
+            self.sync.start()
 
     def shutdown(self):
         self.stop.set()
@@ -110,10 +141,23 @@ class EdgeApp:
 
 def run_headless(app, seconds=None):
     t_end = time.time() + seconds if seconds else None
-    last_state = None
+    last_state, last_srv, last_enroll = None, None, None
     while not app.stop.is_set() and (t_end is None or time.time() < t_end):
         m = app.poll()
         st = m.get("state")
+        srv = app.server_status()
+        if srv != last_srv:
+            err = app.sync.status.get("error") if app.sync else ""
+            print(f"[{time.strftime('%H:%M:%S')}] {srv}" + (f" ({err})" if err and "○" in srv else ""), flush=True)
+            last_srv = srv
+        if st == "enroll":
+            line = f"{m.get('pose', '')} | {m.get('hint', '')} | {m.get('count')}/{m.get('total')}"
+            if line != last_enroll:
+                print(f"[{time.strftime('%H:%M:%S')}] ĐĂNG KÝ {m.get('code')}: {line}", flush=True)
+                last_enroll = line
+            last_state = st
+            time.sleep(0.1)
+            continue
         if st != last_state or st in ("attend", "already", "spoof", "unknown", "error"):
             if st != last_state:
                 s = m.get("stats", {})

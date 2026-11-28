@@ -1,4 +1,9 @@
-# Edge module – Đồ án 2, mốc M2
+# Edge module – Đồ án 2 (M2 + M3)
+
+> **M3 – tích hợp end-to-end:** Pi đồng bộ với server (`server/`, chạy bằng Docker trên laptop) qua **Sync Agent**:
+> gửi outbox, heartbeat, kéo nhân viên/embedding, nhận yêu cầu đăng ký từ web và chụp 8 tư thế ngay trên kiosk.
+> Cấu hình ở mục `server:` và `enroll:` trong `config.yaml`; hướng dẫn triển khai đầy đủ ở [`server/README.md`](../server/README.md).
+> Mất mạng thì Pi vẫn chấm công như M2, sự kiện chờ trong outbox và tự gửi khi có mạng lại.
 
 Module cốt lõi chạy trên Raspberry Pi 4: **camera C270 → YuNet → kiểm tra chất lượng → liveness MiniFASNet (ONNX) → embedding (SFace/dlib) → bỏ phiếu k/N → SQLite + outbox → kiosk**.
 Kiến trúc **2 process** (thiết kế M1, mục 3.2): Process A (camera, kiosk, watchdog) và Process B (suy luận) trao đổi khung hình qua shared memory, nên luồng camera không bị khựng khi mô hình đang tính.
@@ -14,9 +19,12 @@ edge/
 │   ├── db.py                # SQLite WAL: employees, embeddings, local_attendance, outbox
 │   ├── shm.py               # bộ đệm khung hình 2 slot (shared memory)
 │   ├── camera.py            # C270 (khoá exposure/WB/gain) hoặc video/thư mục ảnh để test
-│   └── kiosk.py             # giao diện CustomTkinter
+│   ├── kiosk.py             # giao diện CustomTkinter
+│   ├── sync.py              # M3: Sync Agent (outbox, heartbeat, nhân viên, đăng ký từ web)
+│   └── enroll_session.py    # M3: chế độ đăng ký 8 tư thế trên kiosk (chạy trong Process B)
 ├── tools/
-│   ├── enroll.py            # đăng ký khuôn mặt (camera hoặc thư mục ảnh)
+│   ├── enroll.py            # đăng ký khuôn mặt bằng CLI (cách của M2, dùng khi không có server)
+│   ├── migrate_to_server.py # M3: đưa nhân viên đăng ký bằng CLI lên server (chạy 1 lần)
 │   ├── bench_lfw.py         # benchmark LFW: HOG+dlib / YuNet+dlib / YuNet+SFace
 │   └── summarize.py         # tổng hợp số liệu các phiên thử -> logs/summary_m2.json
 ├── models/                  # MiniFASNet x2 (có sẵn) + YuNet, SFace (tải bằng download_models.sh)

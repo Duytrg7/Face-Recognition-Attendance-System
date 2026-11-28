@@ -50,3 +50,12 @@ edge/data/
 edge/logs/
 edge/models/face_detection_yunet_*.onnx
 edge/models/face_recognition_sface_*.onnx
+
+# M3 – server + web
+server_data/
+server/data/
+server/models/*.onnx
+server/.env
+web/node_modules/
+web/dist/
+edge/data/enroll_out/

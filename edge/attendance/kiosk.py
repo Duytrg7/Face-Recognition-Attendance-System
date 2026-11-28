@@ -18,6 +18,7 @@ STYLE = {  # state: (nền panel, màu khung mặt BGR, tiêu đề)
     "spoof": ("#4a1414", (60, 76, 231), "⚠ KHÔNG HỢP LỆ"),
     "next": ("#1d2633", (160, 160, 160), "Mời người tiếp theo"),
     "error": ("#4a1414", (60, 76, 231), "Lỗi hệ thống"),
+    "enroll": ("#1b2f4a", (0, 200, 255), "Đăng ký khuôn mặt"),
 }
 TYPE_VN = {"in": "VÀO", "out": "RA"}
 
@@ -114,12 +115,16 @@ class Kiosk:
             hint = "Phát hiện ảnh hoặc màn hình. Không chấm công, sự kiện đã được ghi lại."
         elif st == "next":
             hint = ""
+        elif st == "enroll":
+            name = f'{m.get("name", "")} ({m.get("code", "")})'
+            typ = f'{m.get("count", 0)}/{m.get("total", 8)} mẫu'
+            hint = (m.get("pose", "") + "\n" if m.get("phase") != "done" else "") + m.get("hint", "")
         elif st == "idle" and not hint:
             hint = "Khoảng cách 30–50cm, nhìn thẳng"
         self.lbl_name.configure(text=name)
         self.lbl_type.configure(text=typ)
         self.lbl_hint.configure(text=hint)
-        if st == "tracking":
+        if st in ("tracking", "enroll"):
             if not self.prog.winfo_ismapped():
                 self.prog.pack(pady=6, after=self.lbl_title)
             self.prog.set(m.get("progress", 0))
@@ -129,7 +134,8 @@ class Kiosk:
         self.lbl_status.configure(
             text=f'● {self.app.cfg["device"]["name"]} ({self.app.cfg["device"]["id"]})    '
                  f'Camera {self.app.cam_fps:.0f}FPS    Suy luận {s.get("inference_per_s", "-")}/s    '
-                 f'Đã đăng ký {s.get("gallery", "-")} mẫu    Hàng đợi {s.get("pending", "-")}')
+                 f'Đã đăng ký {s.get("gallery", "-")} mẫu    Chờ gửi {s.get("pending", "-")}    '
+                 f'{self.app.server_status()}')
         self.lbl_clock.configure(text=time.strftime("%H:%M:%S  %d/%m/%Y"))
         if time.time() - self._t_recent > 2:
             self._t_recent = time.time()

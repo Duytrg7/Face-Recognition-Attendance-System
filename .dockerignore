@@ -1,0 +1,14 @@
+.git
+**/__pycache__
+**/node_modules
+web/dist
+edge
+m1_tests
+scripts
+images
+dataset*
+server_data
+server/data
+server/models
+server/.env
+*.db

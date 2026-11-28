@@ -15,6 +15,7 @@ import cv2
 from . import config as config_mod
 from .db import DB
 from .decision import Decider, Vote
+from .enroll_session import EnrollSession
 from .shm import FrameBuffer
 from .vision import Gallery, Liveness, check_quality, make_detector, make_embedder
 
@@ -43,6 +44,12 @@ class Pipeline:
         self.gallery = Gallery(self.emb, self.db.gallery_rows(self.emb.model_version))
         self.names = self.db.names()
         self.gallery_n = len(self.gallery)
+        self.gallery_rev = self.db.get_state("gallery_rev", "0")
+
+    def gallery_changed(self):
+        """Sync Agent tăng gallery_rev sau mỗi lần áp dữ liệu từ server; CLI enroll làm đổi số embedding."""
+        return (self.db.get_state("gallery_rev", "0") != self.gallery_rev or
+                len(self.db.gallery_rows(self.emb.model_version)) != self.gallery_n)
 
     def vote(self, frame, face, tr):
         ok, hint = check_quality(frame, face, self.cfg["quality"])
@@ -87,7 +94,7 @@ class Pipeline:
         return res
 
 
-def run(cfg_path, fb_handle, result_q, heartbeat, stop_evt, session="", ready_evt=None):
+def run(cfg_path, fb_handle, result_q, heartbeat, stop_evt, session="", ready_evt=None, cmd_q=None):
     import signal
     global DEBUG
     DEBUG = os.environ.get("ATT_DEBUG") == "1"
@@ -112,15 +119,27 @@ def run(cfg_path, fb_handle, result_q, heartbeat, stop_evt, session="", ready_ev
     D = P.decider
     show_s = cfg["decision"]["result_show_s"]
     last_seq, times, t_reload = -1, deque(maxlen=30), time.monotonic()
+    enroll, enroll_until = None, 0.0
     stamps = deque(maxlen=60)  # thời điểm xử lý xong từng khung -> tốc độ thực tế
     print(f"[B] sẵn sàng: detector={P.det.name}, embedder={P.emb.name}, gallery={len(P.gallery)} embedding, E={P.E}",
           flush=True)
     while not stop_evt.is_set():
         heartbeat.value = time.time()
-        if time.monotonic() - t_reload > 10:  # nạp lại danh sách nếu đã đăng ký thêm
+        if time.monotonic() - t_reload > 3:  # nạp lại gallery khi server/CLI thay đổi dữ liệu nhân viên
             t_reload = time.monotonic()
-            if len(P.db.gallery_rows(P.emb.model_version)) != P.gallery_n:
+            if P.gallery_changed():
                 P.reload_gallery()
+                print(f"[B] nạp lại gallery: {len(P.gallery)} embedding", flush=True)
+        while cmd_q is not None:              # lệnh từ Process A (Sync Agent)
+            try:
+                cmd = cmd_q.get_nowait()
+            except queue.Empty:
+                break
+            if cmd.get("cmd") == "enroll" and enroll is None:
+                enroll = EnrollSession(cmd, cfg, P.live)
+                print(f"[B] bắt đầu đăng ký {cmd['code']} (yêu cầu #{cmd['req_id']})", flush=True)
+            elif cmd.get("cmd") == "enroll_cancel" and enroll is not None and not enroll.done:
+                enroll.cancel(cmd.get("why", "Đã huỷ từ web"))
         frame, seq = fb.read(last_seq)
         if frame is None:
             time.sleep(0.003)
@@ -130,8 +149,27 @@ def run(cfg_path, fb_handle, result_q, heartbeat, stop_evt, session="", ready_ev
         faces = P.det.detect(frame)
         now = time.monotonic()
         face = max(faces, key=lambda f: f.area) if faces else None
-        tr = D.observe(face, now)
         msg = {"seq": seq, "bbox": face.bbox if face else None, "state": "idle", "progress": 0.0, "hint": ""}
+        if enroll is not None:                 # chế độ đăng ký: tạm dừng chấm công
+            try:
+                msg.update(enroll.step(frame, face, now))
+            except Exception as e:  # noqa: BLE001
+                traceback.print_exc()
+                enroll.cancel(f"Lỗi: {e}")
+            if enroll.done:
+                if not enroll_until:
+                    enroll_until = now + 4
+                    print(f"[B] đăng ký {enroll.code} xong: {enroll.message}", flush=True)
+                elif now > enroll_until:
+                    enroll, enroll_until = None, 0.0
+                    D.track = None
+            times.append(time.perf_counter() - t0)
+            stamps.append(time.monotonic())
+            msg["stats"] = {"inference_per_s": 0.0, "capacity_per_s": 0.0, "lat_ms": round(1000 * times[-1]),
+                            "pending": P.db.outbox_pending(), "gallery": len(P.gallery)}
+            _put(result_q, msg)
+            continue
+        tr = D.observe(face, now)
         try:
             if tr is not None and face is not None and not tr.decided:
                 v = P.vote(frame, face, tr)
@@ -175,13 +213,18 @@ def run(cfg_path, fb_handle, result_q, heartbeat, stop_evt, session="", ready_ev
         msg["stats"] = {"inference_per_s": round(rate, 1), "capacity_per_s": round(len(times) / sum(times), 1),
                         "lat_ms": round(1000 * times[-1]),
                         "pending": P.db.outbox_pending(), "gallery": len(P.gallery)}
-        try:
-            result_q.put_nowait(msg)
-        except queue.Full:
-            try:
-                result_q.get_nowait()
-                result_q.put_nowait(msg)
-            except (queue.Empty, queue.Full):
-                pass
+        _put(result_q, msg)
     flog.close()
     fb.close()
+
+
+def _put(result_q, msg):
+    """Gửi trạng thái cho A; hàng đợi đầy thì bỏ thông điệp cũ nhất."""
+    try:
+        result_q.put_nowait(msg)
+    except queue.Full:
+        try:
+            result_q.get_nowait()
+            result_q.put_nowait(msg)
+        except (queue.Empty, queue.Full):
+            pass

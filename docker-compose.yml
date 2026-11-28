@@ -1,0 +1,13 @@
+# Server + web quản trị (Đồ án 2 – M3). Chạy trên laptop:  docker compose up -d --build
+services:
+  server:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    container_name: attendance-server
+    env_file: server/.env
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./server_data:/data             # CSDL, ảnh mẫu, snapshot giả mạo – KHÔNG đưa lên Git
+    restart: unless-stopped

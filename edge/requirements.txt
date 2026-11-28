@@ -6,5 +6,6 @@ onnxruntime>=1.17
 pyyaml>=6.0
 customtkinter>=5.2
 pillow>=10.0
+requests>=2.28              # M3: Sync Agent
 face_recognition_models==0.3.0   # chỉ lấy file mô hình dlib (5 landmark + ResNet)
 setuptools<81                    # face_recognition_models còn dùng pkg_resources

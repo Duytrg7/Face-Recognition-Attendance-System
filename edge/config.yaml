@@ -1,7 +1,23 @@
-# Cấu hình điểm chấm công (Đồ án 2 – M2). Đường dẫn tương đối tính từ thư mục edge/.
+# Cấu hình điểm chấm công (Đồ án 2 – M3). Đường dẫn tương đối tính từ thư mục edge/.
 device:
   id: pi-01
   name: "Phòng Lab"
+
+server:                      # M3: đồng bộ với server (tắt -> chạy độc lập như M2)
+  enabled: true
+  url: "http://192.168.1.100:8000"     # IP laptop chạy Docker (ipconfig trên Windows)
+  device_token: "doi-token-nay"        # trùng DEVICE_TOKEN trong server/.env
+  timeout_s: [3, 10]         # kết nối, đọc
+  outbox_period_s: 2
+  heartbeat_s: 30
+  employees_s: 15
+  enroll_poll_s: 3
+
+enroll:                      # đăng ký khuôn mặt khởi tạo từ web, chụp trên kiosk
+  prep_s: 3                  # đếm ngược trước mỗi tư thế
+  capture_s: 6               # thời gian tìm khung đạt chuẩn cho mỗi tư thế
+  min_samples: 5
+  timeout_s: 150
 
 paths:
   db: data/attendance.db

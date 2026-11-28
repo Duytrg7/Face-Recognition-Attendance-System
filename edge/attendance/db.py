@@ -1,4 +1,5 @@
 """CSDL cục bộ trên Pi (SQLite, WAL). Bản ghi chấm công và outbox ghi trong CÙNG một transaction."""
+import base64
 import json
 import sqlite3
 import subprocess
@@ -82,6 +83,13 @@ def time_synced():
     return _sync_cache["v"]
 
 
+# Cột bổ sung ở M3 (CSDL M2 đã có sẵn trên Pi -> thêm bằng ALTER TABLE, không mất dữ liệu)
+MIGRATIONS = {
+    "employees": [("server_id", "INTEGER"), ("active", "INTEGER NOT NULL DEFAULT 1")],
+    "outbox": [("last_error", "TEXT"), ("sent_at", "TEXT")],
+}
+
+
 class DB:
     def __init__(self, path):
         self.con = sqlite3.connect(path, timeout=3, check_same_thread=False)
@@ -89,7 +97,27 @@ class DB:
         self.con.execute("PRAGMA busy_timeout=3000")
         self.con.execute("PRAGMA foreign_keys=ON")
         self.con.executescript(SCHEMA)
+        for table, cols in MIGRATIONS.items():
+            have = {r[1] for r in self.con.execute(f"PRAGMA table_info({table})")}
+            for name, decl in cols:
+                if name not in have:
+                    self.con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
         self.con.commit()
+
+    # ---------------------------------------------------------- trạng thái đồng bộ
+    def get_state(self, key, default=None):
+        r = self.con.execute("SELECT value FROM sync_state WHERE key=?", (key,)).fetchone()
+        return r[0] if r else default
+
+    def set_state(self, key, value, commit=True):
+        self.con.execute("INSERT INTO sync_state(key, value) VALUES (?,?) "
+                         "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, str(value)))
+        if commit:
+            self.con.commit()
+
+    def bump_gallery_rev(self):
+        """Báo cho Process B nạp lại gallery (tên, embedding) ở vòng kiểm tra kế tiếp."""
+        self.set_state("gallery_rev", int(self.get_state("gallery_rev", "0")) + 1)
 
     # ---------------------------------------------------------- nhân viên
     def add_employee(self, code, full_name):
@@ -123,8 +151,55 @@ class DB:
         return {r[0]: r[1] for r in self.con.execute("SELECT employee_id, full_name FROM employees")}
 
     def gallery_rows(self, model_version):
-        rows = self.con.execute("SELECT employee_id, vector FROM embeddings WHERE model_version=?", (model_version,))
+        rows = self.con.execute("SELECT b.employee_id, b.vector FROM embeddings b JOIN employees e USING(employee_id) "
+                                "WHERE b.model_version=? AND e.active=1", (model_version,))
         return [(eid, np.frombuffer(v, dtype=np.float32).copy()) for eid, v in rows]
+
+    def employee_ref(self, employee_id):
+        """(code, server_id) của nhân viên cục bộ – dùng khi gửi sự kiện lên server."""
+        return self.con.execute("SELECT code, server_id FROM employees WHERE employee_id=?",
+                                (employee_id,)).fetchone() or (None, None)
+
+    def apply_server_employee(self, e, model_version):
+        """Áp một nhân viên server gửi xuống. Server là nguồn chuẩn: ghi đè tên, embedding cùng model_version;
+        nhân viên bị xoá (tombstone) -> ngừng nhận diện. Nhân viên chỉ có trên Pi (đăng ký bằng CLI) không bị đụng."""
+        row = self.con.execute("SELECT employee_id FROM employees WHERE code=?", (e["code"],)).fetchone()
+        if row is None:
+            if e["deleted"]:
+                return
+            cur = self.con.execute("INSERT INTO employees(code, full_name, created_at, server_id, active) "
+                                   "VALUES (?,?,?,?,1)", (e["code"], e["full_name"], iso(now_utc()), e["id"]))
+            eid = cur.lastrowid
+        else:
+            eid = row[0]
+            self.con.execute("UPDATE employees SET full_name=?, server_id=?, active=? WHERE employee_id=?",
+                             (e["full_name"], e["id"], 0 if e["deleted"] else 1, eid))
+        if e["deleted"]:
+            self.con.execute("DELETE FROM embeddings WHERE employee_id=?", (eid,))
+            return
+        vecs = e.get("embeddings") or []
+        if vecs:
+            self.con.execute("DELETE FROM embeddings WHERE employee_id=? AND model_version=?", (eid, model_version))
+            for b in vecs:
+                if isinstance(b, str):
+                    b = base64.b64decode(b)
+                self.con.execute("INSERT INTO embeddings(employee_id, model_version, vector, source, created_at) "
+                                 "VALUES (?,?,?,?,?)", (eid, model_version, b, "server", iso(now_utc())))
+
+    # ---------------------------------------------------------- outbox (Sync Agent dùng)
+    def outbox_batch(self, limit=50):
+        return self.con.execute(
+            "SELECT id, event_uuid, kind, payload, snapshot_path, attempts FROM outbox WHERE status='pending' "
+            "AND (next_retry_at IS NULL OR next_retry_at<=?) ORDER BY id LIMIT ?", (iso(now_utc()), limit)).fetchall()
+
+    def outbox_done(self, event_uuid, status, error=None):
+        self.con.execute("UPDATE outbox SET status=?, last_error=?, sent_at=? WHERE event_uuid=?",
+                         (status, error, iso(now_utc()), event_uuid))
+
+    def outbox_retry(self, ids, delay_s, error):
+        nxt = iso(now_utc() + timedelta(seconds=delay_s))
+        self.con.executemany("UPDATE outbox SET attempts=attempts+1, next_retry_at=?, last_error=? WHERE id=?",
+                             [(nxt, error, i) for i in ids])
 
     # ---------------------------------------------------------- chấm công
     def _day_start_utc(self, day_start="04:00"):
