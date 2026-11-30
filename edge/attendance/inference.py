@@ -138,8 +138,12 @@ def run(cfg_path, fb_handle, result_q, heartbeat, stop_evt, session="", ready_ev
             if cmd.get("cmd") == "enroll" and enroll is None:
                 enroll = EnrollSession(cmd, cfg, P.live)
                 print(f"[B] bắt đầu đăng ký {cmd['code']} (yêu cầu #{cmd['req_id']})", flush=True)
+            elif cmd.get("cmd") == "enroll_capture" and enroll is not None:
+                enroll.trigger(time.monotonic())
+            elif cmd.get("cmd") == "enroll_skip" and enroll is not None:
+                enroll.skip(time.monotonic())
             elif cmd.get("cmd") == "enroll_cancel" and enroll is not None and not enroll.done:
-                enroll.cancel(cmd.get("why", "Đã huỷ từ web"))
+                enroll.cancel(cmd.get("why", "Đã huỷ"))
         frame, seq = fb.read(last_seq)
         if frame is None:
             time.sleep(0.003)

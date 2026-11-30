@@ -1,8 +1,10 @@
 """Chế độ đăng ký khuôn mặt trên kiosk, khởi tạo từ web (M3).
 
-Chạy trong Process B, dùng chung camera/khung hình với nhận diện. Mỗi tư thế: đếm ngược `prep_s` giây để người
-dùng chỉnh tư thế, sau đó trong `capture_s` giây chụp khung ĐẦU TIÊN đạt kiểm tra chất lượng VÀ liveness.
-Quá giờ thì bỏ qua tư thế đó. Kết quả ghi ra thư mục <out_dir>/<req_id>/:
+Chạy trong Process B, dùng chung camera/khung hình với nhận diện.
+- Chế độ chụp tay (mặc định, enroll.manual: true): mỗi tư thế chờ người dùng nhấn Enter/Space trên kiosk; sau khi nhấn,
+  trong `capture_s` giây chụp khung ĐẦU TIÊN đạt kiểm tra chất lượng VÀ liveness. Không đạt thì báo lý do và chờ
+  nhấn lại. Phím S bỏ qua tư thế, Esc huỷ đăng ký.
+- Chế độ tự động (manual: false): đếm ngược `prep_s` giây rồi tự chụp; quá `capture_s` giây thì bỏ qua tư thế. Kết quả ghi ra thư mục <out_dir>/<req_id>/:
   01.jpg ...          ảnh crop lề 2× (JPEG 95)
   result.json         {"ok": bool, "samples": [{"file", "row", "pose", "liveness"}], "message"}
 Sync Agent (Process A) thấy result.json thì gửi lên server; server tính embedding (phương án B).
@@ -51,14 +53,34 @@ class EnrollSession:
         e = cfg.get("enroll", {}) or {}
         self.req_id, self.code, self.name = req["req_id"], req["code"], req["name"]
         self.cfg, self.live = cfg, live
-        self.prep_s, self.capture_s = float(e.get("prep_s", 3)), float(e.get("capture_s", 6))
+        self.prep_s, self.capture_s = float(e.get("prep_s", 3)), float(e.get("capture_s", 4))
         self.min_samples = int(e.get("min_samples", 5))
+        self.manual = bool(e.get("manual", True))
         self.dir = os.path.join(req["out_dir"], str(self.req_id))
         shutil.rmtree(self.dir, ignore_errors=True)
         os.makedirs(self.dir, exist_ok=True)
-        self.i, self.phase, self.t_phase = 0, "prep", time.monotonic()
+        self.i, self.phase, self.t_phase = 0, self._wait_phase, time.monotonic()
         self.samples, self.skipped, self.hint = [], [], ""
+        self.flash, self.flash_until = "", 0.0
         self.done, self.ok, self.message = False, False, ""
+
+    @property
+    def _wait_phase(self):
+        return "wait" if self.manual else "prep"
+
+    def _flash(self, text, now, s=1.5):
+        self.flash, self.flash_until = text, now + s
+
+    def trigger(self, now):
+        """Người dùng nhấn Enter/Space: bắt đầu tìm khung đạt chuẩn để chụp."""
+        if not self.done and self.phase == "wait":
+            self.phase, self.t_phase, self.hint = "capture", now, ""
+
+    def skip(self, now):
+        if not self.done:
+            self.skipped.append(self.i)
+            self._next(now)
+            self._flash("Đã bỏ qua tư thế", now)
 
     @property
     def pose(self):
@@ -66,7 +88,7 @@ class EnrollSession:
 
     def _next(self, now):
         self.i += 1
-        self.phase, self.t_phase, self.hint = "prep", now, ""
+        self.phase, self.t_phase, self.hint = self._wait_phase, now, ""
         if self.i >= len(POSES):
             self._finish()
 
@@ -97,7 +119,7 @@ class EnrollSession:
         if self.phase == "prep":
             if el >= self.prep_s:
                 self.phase, self.t_phase = "capture", now
-        else:
+        elif self.phase == "capture":
             if face is None or face.row is None:
                 self.hint = "Không thấy khuôn mặt"
             else:
@@ -116,21 +138,34 @@ class EnrollSession:
                     cv2.imwrite(os.path.join(self.dir, fname), crop, [cv2.IMWRITE_JPEG_QUALITY, 95])
                     self.samples.append({"file": fname, "row": row, "pose": self.pose, "liveness": round(ls, 4)})
                     self._next(now)
-                    return self.status(now, flash="Đã chụp")
+                    self._flash(f"✓ Đã chụp mẫu {len(self.samples)}", now)
+                    return self.status(now)
             if el >= self.capture_s:
-                self.skipped.append(self.i)
-                self._next(now)
-                return self.status(now, flash="Bỏ qua tư thế này")
+                if self.manual:      # chụp tay: không bỏ qua, báo lý do rồi chờ nhấn lại
+                    self.phase, self.t_phase = "wait", now
+                    self._flash(f"Chưa chụp được: {self.hint or 'không đạt chuẩn'}. Nhấn Enter để thử lại", now, 4)
+                else:
+                    self.skipped.append(self.i)
+                    self._next(now)
+                    self._flash("Bỏ qua tư thế này", now)
+        elif self.phase == "wait":
+            pass
         return self.status(now)
 
-    def status(self, now, flash=""):
+    def status(self, now):
+        flash = self.flash if now < self.flash_until else ""
         if self.done:
             return {"state": "enroll", "phase": "done", "name": self.name, "code": self.code, "ok": self.ok,
                     "hint": ("Đã chụp xong, đang gửi lên server… " if self.ok else "Đăng ký không thành công. ")
                     + self.message, "progress": 1.0, "count": len(self.samples), "total": len(POSES)}
         left = max(0.0, (self.prep_s if self.phase == "prep" else self.capture_s) - (now - self.t_phase))
+        if self.phase == "wait":
+            hint = "Chỉnh tư thế rồi nhấn ENTER (hoặc SPACE) để chụp  ·  S: bỏ qua  ·  Esc: huỷ"
+        elif self.phase == "prep":
+            hint = f"Chuẩn bị… {left:.0f}"
+        else:
+            hint = self.hint or "Giữ yên…"
         return {"state": "enroll", "phase": self.phase, "name": self.name, "code": self.code,
                 "pose": f"Tư thế {self.i + 1}/{len(POSES)}: {self.pose}",
-                "countdown": round(left, 1), "hint": flash or (f"Chuẩn bị… {left:.0f}" if self.phase == "prep"
-                                                              else (self.hint or "Giữ yên…")),
+                "countdown": round(left, 1), "hint": (flash + "\n" + hint) if flash else hint,
                 "progress": self.i / len(POSES), "count": len(self.samples), "total": len(POSES)}

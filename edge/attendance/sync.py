@@ -40,7 +40,7 @@ class SyncAgent(threading.Thread):
         self.model_version = "sface-2021dec" if cfg["embedder"]["name"] == "sface" else "dlib-resnet-v1"
         self.enroll_dir = os.path.join(os.path.dirname(cfg["paths"]["db"]), "enroll_out")
         os.makedirs(self.enroll_dir, exist_ok=True)
-        self.enroll_timeout = float((cfg.get("enroll") or {}).get("timeout_s", 150))
+        self.enroll_timeout = float((cfg.get("enroll") or {}).get("timeout_s", 600))
         self.next = {k: 0.0 for k in self.period}
         self.backoff, self.fail_n = 0.0, 0
         self.active = None          # yêu cầu đăng ký đang chụp: {"id", "code", "t"}

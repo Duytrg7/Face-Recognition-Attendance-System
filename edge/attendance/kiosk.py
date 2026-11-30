@@ -33,7 +33,11 @@ class Kiosk:
         self.root.geometry("1040x600")
         if cfg["kiosk"]["fullscreen"]:
             self.root.attributes("-fullscreen", True)
-        self.root.bind("<Escape>", lambda e: self.close("phím Esc"))
+        self.root.bind("<Escape>", self.on_escape)
+        for key in ("<Return>", "<KP_Enter>", "<space>"):       # chụp tư thế khi đang đăng ký khuôn mặt
+            self.root.bind(key, lambda e: self.enroll_key("enroll_capture"))
+        for key in ("s", "S"):
+            self.root.bind(key, lambda e: self.enroll_key("enroll_skip"))
         self.root.protocol("WM_DELETE_WINDOW", lambda: self.close("nút đóng cửa sổ"))
         self.db = DB(cfg["paths"]["db"])
         self.period = int(1000 / cfg["kiosk"]["display_fps"])
@@ -67,6 +71,20 @@ class Kiosk:
         self._photo = None
         self._t_recent = 0
         self._n = 0
+
+    def enrolling(self):
+        m = self.app.last_msg or {}
+        return m.get("state") == "enroll" and m.get("phase") != "done"
+
+    def enroll_key(self, cmd):
+        if self.enrolling():
+            self.app.send_cmd({"cmd": cmd})
+
+    def on_escape(self, _e=None):
+        if self.enrolling():          # đang đăng ký: Esc huỷ đăng ký, không đóng kiosk
+            self.app.send_cmd({"cmd": "enroll_cancel", "why": "Huỷ trên kiosk"})
+        else:
+            self.close("phím Esc")
 
     def close(self, why=""):
         print(f"[A] đóng kiosk: {why}", flush=True)

@@ -139,6 +139,18 @@ class EdgeApp:
         self.fb.close(unlink=True)
 
 
+def _stdin_line():
+    """Đọc một dòng từ bàn phím nếu đã có (không chặn) – dùng cho chụp tay ở chế độ headless."""
+    import select
+    import sys
+    try:
+        if select.select([sys.stdin], [], [], 0)[0]:
+            return sys.stdin.readline()
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def run_headless(app, seconds=None):
     t_end = time.time() + seconds if seconds else None
     last_state, last_srv, last_enroll = None, None, None
@@ -151,10 +163,16 @@ def run_headless(app, seconds=None):
             print(f"[{time.strftime('%H:%M:%S')}] {srv}" + (f" ({err})" if err and "○" in srv else ""), flush=True)
             last_srv = srv
         if st == "enroll":
-            line = f"{m.get('pose', '')} | {m.get('hint', '')} | {m.get('count')}/{m.get('total')}"
+            line = f"{m.get('pose', '')} | {m.get('hint', '')} | {m.get('count')}/{m.get('total')}".replace("\n", " ")
             if line != last_enroll:
                 print(f"[{time.strftime('%H:%M:%S')}] ĐĂNG KÝ {m.get('code')}: {line}", flush=True)
+                if m.get("phase") == "wait":
+                    print("    -> Enter: chụp · s + Enter: bỏ qua · q + Enter: huỷ", flush=True)
                 last_enroll = line
+            key = _stdin_line()
+            if key is not None and m.get("phase") != "done":
+                app.send_cmd({"cmd": {"s": "enroll_skip", "q": "enroll_cancel"}.get(key.strip().lower(), "enroll_capture"),
+                              "why": "Huỷ trên thiết bị"})
             last_state = st
             time.sleep(0.1)
             continue
